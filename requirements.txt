@@ -1,0 +1,4 @@
+numpy
+pillow
+easyocr
+python-telegram-bot
