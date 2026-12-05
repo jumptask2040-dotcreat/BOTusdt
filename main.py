@@ -998,7 +998,7 @@ async def cancel_button_handler(update: Update, context: ContextTypes.DEFAULT_TY
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     cancel_existing_timer(context)
     if update.message:
-        await update.message.reply_text("
+        await update.message.reply_text("Cancelled.")
     context.user_data.clear()
     return ConversationHandler.END
 
