@@ -5,7 +5,6 @@ import logging
 import numpy as np
 from PIL import Image
 import easyocr
-import time
 
 from telegram import (
     Update,
@@ -39,9 +38,11 @@ try:
     ocr_reader = easyocr.Reader(["en"], gpu=False)
 except Exception as e:
     logger.error(f"Failed to initialize EasyOCR: {e}")
-    # Fallback dummy reader if initialization fails to prevent crash
+
     class DummyReader:
-        def readtext(self, image): return []
+        def readtext(self, image):
+            return []
+
     ocr_reader = DummyReader()
 
 # -----------------------------------------------------------------------------
@@ -244,13 +245,12 @@ def perform_database_cleanup() -> None:
     try:
         with sqlite3.connect(DB_FILE) as conn:
             cursor = conn.cursor()
-            # Delete orders older than 30 days to save space
             cursor.execute("DELETE FROM orders WHERE created_at < datetime('now', '-30 days')")
             deleted_count = cursor.rowcount
-            # Reclaim unused space
-            cursor.execute("VACUUM")
             conn.commit()
-        logger.info(f"Database cleanup executed successfully. Removed {deleted_count} old orders.")
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute("VACUUM")
+        logger.info(f"Database cleanup completed. Removed {deleted_count} old orders and vacuumed.")
     except Exception as e:
         logger.error(f"Error during database cleanup: {e}")
 
@@ -989,7 +989,36 @@ async def receive_screenshot(update: Update, context: ContextTypes.DEFAULT_TYPE)
         _, ai_status = await verify_screenshot_ai(bytes(photo_bytes), expected_birr)
         context.user_data["ai_status"] = ai_status
 
+        user = update.effective_user
+        usd = context.user_data.get("usd_amount", 0.0)
+        birr = context.user_data.get("total_birr", 0.0)
+        method = context.user_data.get("payment_method", "TRC20")
         trade_type = context.user_data.get("trade_type", "BUY")
+
+        if user:
+            order_id = record_order(user.id, trade_type, method, usd, birr)
+            context.user_data["order_id"] = order_id
+            order_tag = f"#{order_id}" if order_id else "#N/A"
+            instant_caption = (
+                f"📸 <b>SCREENSHOT RECEIVED ({order_tag})</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 <b>User:</b> @{user.username} (<code>{user.id}</code>)\n"
+                f"🔄 <b>Type:</b> <code>{trade_type}</code>\n"
+                f"🌐 <b>Channel:</b> <code>{method}</code>\n"
+                f"💵 <b>Amount:</b> <code>${usd:,.2f} USD</code>\n"
+                f"💰 <b>Total Birr:</b> <code>{birr:,.2f} ETB</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"{ai_status}\n"
+                f"⏳ <i>Waiting for user payout/receive details...</i>"
+            )
+            sent_admin_msg = await context.bot.send_photo(
+                chat_id=ADMIN_ID,
+                photo=photo.file_id,
+                caption=instant_caption,
+                parse_mode="HTML",
+            )
+            context.user_data["admin_photo_msg_id"] = sent_admin_msg.message_id
+
         prompt_key = "got_ss_sell" if trade_type == "SELL" else "got_ss_buy"
         await update.message.reply_text(txt[prompt_key], parse_mode="HTML")
         return PAYOUT_DETAILS
@@ -1008,13 +1037,15 @@ async def receive_payout_details(update: Update, context: ContextTypes.DEFAULT_T
         method = context.user_data.get("payment_method", "TRC20")
         trade_type = context.user_data.get("trade_type", "BUY")
         ai_status = context.user_data.get("ai_status", "No AI Data")
+        order_id = context.user_data.get("order_id")
 
         if user:
-            order_id = record_order(user.id, trade_type, method, usd, birr)
+            if not order_id:
+                order_id = record_order(user.id, trade_type, method, usd, birr)
             order_tag = f"#{order_id}" if order_id else "#N/A"
             detail_label = "Telebirr Payout" if trade_type == "SELL" else "Receive Details"
             admin_msg = (
-                f"🚨 <b>NEW {trade_type} ORDER ({order_tag})</b>\n"
+                f"🚨 <b>COMPLETE {trade_type} ORDER ({order_tag})</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"👤 <b>User:</b> @{user.username} (<code>{user.id}</code>)\n"
                 f"🌐 <b>Channel:</b> <code>{method}</code>\n"
@@ -1048,13 +1079,22 @@ async def receive_payout_details(update: Update, context: ContextTypes.DEFAULT_T
                     ],
                 ]
             )
-            await context.bot.send_photo(
-                chat_id=ADMIN_ID,
-                photo=context.user_data["photo_file"],
-                caption=admin_msg,
-                reply_markup=kb,
-                parse_mode="HTML",
-            )
+            photo_to_send = context.user_data.get("photo_file")
+            if photo_to_send:
+                await context.bot.send_photo(
+                    chat_id=ADMIN_ID,
+                    photo=photo_to_send,
+                    caption=admin_msg,
+                    reply_markup=kb,
+                    parse_mode="HTML",
+                )
+            else:
+                await context.bot.send_message(
+                    chat_id=ADMIN_ID,
+                    text=admin_msg,
+                    reply_markup=kb,
+                    parse_mode="HTML",
+                )
 
         await update.message.reply_text(txt["complete"], parse_mode="HTML")
         context.user_data.clear()
@@ -1224,15 +1264,14 @@ def main() -> None:
         return
 
     app = ApplicationBuilder().token(BOT_TOKEN).build()
-    
-    # Schedule automated maintenance tasks
+
     job_queue = app.job_queue
     if job_queue:
         job_queue.run_repeating(
             database_cleanup_job,
             interval=CLEANUP_INTERVAL_SECONDS,
-            first=10,  # Run initial cleanup shortly after startup
-            name="db_cleanup_job"
+            first=10,
+            name="db_cleanup_job",
         )
         logger.info("Database cleanup job scheduled.")
 
