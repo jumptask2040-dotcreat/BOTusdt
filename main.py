@@ -5,6 +5,7 @@ import logging
 import numpy as np
 from PIL import Image
 import easyocr
+import time
 
 from telegram import (
     Update,
@@ -34,7 +35,14 @@ logger = logging.getLogger("DX_P2P_BOT")
 
 # AI OCR Reader Initialization
 logger.info("Initializing AI OCR Engine...")
-ocr_reader = easyocr.Reader(["en"], gpu=False)
+try:
+    ocr_reader = easyocr.Reader(["en"], gpu=False)
+except Exception as e:
+    logger.error(f"Failed to initialize EasyOCR: {e}")
+    # Fallback dummy reader if initialization fails to prevent crash
+    class DummyReader:
+        def readtext(self, image): return []
+    ocr_reader = DummyReader()
 
 # -----------------------------------------------------------------------------
 # CONFIGURATION
@@ -45,11 +53,12 @@ DEFAULT_RATE = 202.0
 TELEBIRR_NUMBER = "0900253321"
 ADMIN_NAME = "Bereket"
 
-# Daily Limits ($15 - $300)
-MIN_USD = 15.0
-MAX_USD = 300.0
+# Daily Limits ($18 - $180)
+MIN_USD = 18.0
+MAX_USD = 180.0
 
 ORDER_TIMEOUT_SECONDS = 30 * 60  # 30 minutes
+CLEANUP_INTERVAL_SECONDS = 24 * 60 * 60  # Run daily
 
 # -----------------------------------------------------------------------------
 # CONVERSATION STATES
@@ -165,7 +174,7 @@ def record_order(
     network_or_method: str,
     amount_usd: float,
     total_birr: float,
-) -> None:
+) -> int | None:
     try:
         with sqlite3.connect(DB_FILE) as conn:
             cursor = conn.cursor()
@@ -177,8 +186,23 @@ def record_order(
                 (user_id, trade_type, network_or_method, amount_usd, total_birr),
             )
             conn.commit()
+            return cursor.lastrowid
     except Exception as e:
         logger.error(f"Error recording order: {e}")
+        return None
+
+
+def update_order_status(order_id: int, status: str) -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE orders SET status = ? WHERE id = ?",
+                (status, order_id),
+            )
+            conn.commit()
+    except Exception as e:
+        logger.error(f"Error updating order status: {e}")
 
 
 def get_user_orders(user_id: int) -> list:
@@ -214,6 +238,25 @@ def get_stats() -> dict:
     except Exception as e:
         logger.error(f"Error fetching stats: {e}")
         return {"users": 0, "orders": 0, "volume": 0.0}
+
+
+def perform_database_cleanup() -> None:
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            cursor = conn.cursor()
+            # Delete orders older than 30 days to save space
+            cursor.execute("DELETE FROM orders WHERE created_at < datetime('now', '-30 days')")
+            deleted_count = cursor.rowcount
+            # Reclaim unused space
+            cursor.execute("VACUUM")
+            conn.commit()
+        logger.info(f"Database cleanup executed successfully. Removed {deleted_count} old orders.")
+    except Exception as e:
+        logger.error(f"Error during database cleanup: {e}")
+
+
+async def database_cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    perform_database_cleanup()
 
 
 # -----------------------------------------------------------------------------
@@ -291,20 +334,25 @@ TEXTS = {
     "am": {
         "welcome": (
             "Welcome 👋 <b>𝕯𝖃 𝕯𝕽𝕴𝕱𝕿</b>\n\n"
-            "💵 <b>Buy USD Only (መግዛት ብቻ)</b>\n"
-            "⚡ Fast & Secure ⇄ Telebirr → USD\n\n"
+            "💵 <b>Buy & Sell USD</b>\n"
+            "⚡ Fast & Secure ⇄ Telebirr ↔ USD\n\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
-            "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
+            "🌐 <b>Channels:</b> <code>TRC20 | Mastercard</code>\n"
+            "💳 <b>ETB Method:</b> <code>Telebirr</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Choose an option below:"
         ),
-        "choose_network": (
-            "🌐 <b>የመቀበያ ቻናል / Network ይምረጡ</b>\n"
-            "ዶላሩን ወይም ክፍያውን መቀበል የሚፈልጉበትን ይምረጡ:\n"
+        "choose_network_buy": (
+            "🌐 <b>የመቀበያ ቻናል ይምረጡ (Buy USD)</b>\n"
+            "ዶላሩን መቀበል የሚፈልጉበትን ይምረጡ (ክፍያ በ Telebirr ብቻ):\n"
             "• <b>TRC20</b>\n"
-            "• <b>TON</b>\n"
+            "• <b>Mastercard</b>"
+        ),
+        "choose_network_sell": (
+            "🌐 <b>የመላኪያ / መቀበያ መንገድ ይምረጡ (Sell USD)</b>\n"
+            "ዶላሩን የሚልኩበትን እና ብሩን በ Telebirr የሚቀበሉበትን ይምረጡ:\n"
+            "• <b>TRC20</b>\n"
             "• <b>Mastercard</b>"
         ),
         "enter_amount_buy": (
@@ -314,6 +362,14 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>የሚገዙትን የ USD መጠን በቁጥር ያስገቡ፦</i>"
+        ),
+        "enter_amount_sell": (
+            "🟠 <b>Sell USD (ክፍያ በ Telebirr ይደርስዎታል)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Selected Channel:</b> <code>{method}</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
+            "✍️ <i>የሚሸጡትን የ USD መጠን በቁጥር ያስገቡ፦</i>"
         ),
         "invalid_num": (
             "⚠️ <b>የተሳሳተ መጠን!</b>\n"
@@ -329,6 +385,16 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "ለመቀጠል ከታች ያለውን አዝራር ይጫኑ፦"
         ),
+        "summary_sell": (
+            "🧾 <b>SELL ORDER SUMMARY</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💵 <b>Amount to Sell:</b> <code>${usd:,.2f} USD</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB</code>\n"
+            "💰 <b>You Receive (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "ለመቀጠል ከታች ያለውን አዝራር ይጫኑ፦"
+        ),
         "pay_instruct_buy": (
             "⏳ <b>የ 30 ደቂቃ ቆጠራ ጀምሯል!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -341,12 +407,25 @@ TEXTS = {
             "⚠️ <i>በ 30 ደቂቃ ውስጥ ካልከፈሉ ትዕዛዙ አውቶማቲክ ይጸዳል።</i>\n"
             "ክፍያውን ፈጽመው የደረሰኙን <b>Screenshot</b> እዚህ ይላኩ፦"
         ),
+        "pay_instruct_sell": (
+            "⏳ <b>የ 30 ደቂቃ ቆጠራ ጀምሯል!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "💵 <b>Amount to Send:</b> <code>${usd:,.2f} USD</code>\n"
+            "💰 <b>Payout (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "ዶላሩን ልከው የደረሰኙን <b>Screenshot</b> እዚህ ይላኩ፦"
+        ),
         "got_ss_buy": (
             "✅ <b>ደረሰኝዎ ደርሶናል!</b>\n\n"
-            "🎯 አሁን የመቀበያ ዝርዝርዎን (<b>TRC20 Wallet Address / TON Address / Mastercard Info</b>) ጽፈው ይላኩልን፦"
+            "🎯 አሁን የመቀበያ ዝርዝርዎን (<b>TRC20 Wallet Address</b> ወይም <b>Mastercard Details</b>) ጽፈው ይላኩልን፦"
+        ),
+        "got_ss_sell": (
+            "✅ <b>ደረሰኝዎ ደርሶናል!</b>\n\n"
+            "🎯 አሁን ብሩን የምትቀበሉበትን የ <b>Telebirr ስልክ ቁጥር እና ስም</b> ጽፈው ይላኩልን፦"
         ),
         "complete": (
-            "🎉 <b>የግዢ ትዕዛዝዎ በስኬት ተልኳል!</b>\n"
+            "🎉 <b>ትዕዛዝዎ በስኬት ተልኳል!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "⏳ አድሚኑ መረጃዎን በማረጋገጥ ላይ ነው። ሲጠናቀቅ ማሳወቂያ ይደርስዎታል።"
         ),
@@ -362,20 +441,25 @@ TEXTS = {
     "om": {
         "welcome": (
             "Welcome 👋 <b>𝕯𝖃 𝕯𝕽𝕴𝕱𝕿</b>\n\n"
-            "💵 <b>Buy USD Only (Bittaa Qofa)</b>\n"
-            "⚡ Fast & Secure ⇄ Telebirr → USD\n\n"
+            "💵 <b>Buy & Sell USD</b>\n"
+            "⚡ Fast & Secure ⇄ Telebirr ↔ USD\n\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
-            "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
+            "🌐 <b>Channels:</b> <code>TRC20 | Mastercard</code>\n"
+            "💳 <b>ETB Method:</b> <code>Telebirr</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Filannoo armaan gadii keessaa filadhaa:"
         ),
-        "choose_network": (
-            "🌐 <b>Karaa / Network ittiin fudhattan filadhaa</b>\n"
-            "Filannoo armaan gadii keessaa filadhaa:\n"
+        "choose_network_buy": (
+            "🌐 <b>Karaa ittiin fudhattan filadhaa (Buy USD)</b>\n"
+            "Kaffaltii Telebirr qofaan; karaa USD ittiin fudhattan filadhaa:\n"
             "• <b>TRC20</b>\n"
-            "• <b>TON</b>\n"
+            "• <b>Mastercard</b>"
+        ),
+        "choose_network_sell": (
+            "🌐 <b>Karaa ittiin ergitan filadhaa (Sell USD)</b>\n"
+            "USD ergitanii qarshii Telebirriin fudhattu:\n"
+            "• <b>TRC20</b>\n"
             "• <b>Mastercard</b>"
         ),
         "enter_amount_buy": (
@@ -385,6 +469,14 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>Hanga USD bitachuu barbaaddan lakkoofsaan galchaa፦</i>"
+        ),
+        "enter_amount_sell": (
+            "🟠 <b>Sell USD (Kaffaltii Telebirr)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Filatame:</b> <code>{method}</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
+            "✍️ <i>Hanga USD gurguruu barbaaddan lakkoofsaan galchaa፦</i>"
         ),
         "invalid_num": (
             "⚠️ <b>Hanga Dogoggoraa!</b>\n"
@@ -400,6 +492,16 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "Itti fufuuf button gadii cuqaasaa፦"
         ),
+        "summary_sell": (
+            "🧾 <b>SELL ORDER SUMMARY</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💵 <b>Amount to Sell:</b> <code>${usd:,.2f} USD</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB</code>\n"
+            "💰 <b>You Receive (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Itti fufuuf button gadii cuqaasaa፦"
+        ),
         "pay_instruct_buy": (
             "⏳ <b>Yeroon Daqiiqaa 30 Jalqabeera!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -412,12 +514,25 @@ TEXTS = {
             "⚠️ <i>Daqiiqaa 30 keessatti yoo hin kaffalle ajajni ni haqama.</i>\n"
             "Kaffaltii ergitanii <b>Screenshot</b> asitti ergaa፦"
         ),
+        "pay_instruct_sell": (
+            "⏳ <b>Yeroon Daqiiqaa 30 Jalqabeera!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "💵 <b>Amount to Send:</b> <code>${usd:,.2f} USD</code>\n"
+            "💰 <b>Payout (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "USD ergitanii <b>Screenshot</b> asitti ergaa፦"
+        ),
         "got_ss_buy": (
             "✅ <b>Nagaheen keessan nu gaheera!</b>\n\n"
-            "🎯 Amma <b>TRC20 Wallet / TON Address / Mastercard</b> keessan barreessitanii ergaa፦"
+            "🎯 Amma <b>TRC20 Wallet</b> ykn <b>Mastercard</b> keessan barreessitanii ergaa፦"
+        ),
+        "got_ss_sell": (
+            "✅ <b>Nagaheen keessan nu gaheera!</b>\n\n"
+            "🎯 Amma <b>Lakkoofsa Telebirr fi Maqaa</b> ittiin fudhattan barreessitanii ergaa፦"
         ),
         "complete": (
-            "🎉 <b>Ajajni bittaa keessan milkaa'inaan ergameera!</b>\n"
+            "🎉 <b>Ajajni keessan milkaa'inaan ergameera!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "⏳ Adminiin mirkaneessaa jira. Erga xumuramee odeeffannoon isiniif ergama."
         ),
@@ -433,20 +548,25 @@ TEXTS = {
     "en": {
         "welcome": (
             "Welcome 👋 <b>𝕯𝖃 𝕯𝕽𝕴𝕱𝕿</b>\n\n"
-            "💵 <b>Buy USD Only</b>\n"
-            "⚡ Fast & Secure ⇄ Telebirr → USD\n\n"
+            "💵 <b>Buy & Sell USD</b>\n"
+            "⚡ Fast & Secure ⇄ Telebirr ↔ USD\n\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
-            "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
+            "🌐 <b>Channels:</b> <code>TRC20 | Mastercard</code>\n"
+            "💳 <b>ETB Method:</b> <code>Telebirr</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Choose an option below:"
         ),
-        "choose_network": (
-            "🌐 <b>Choose a receive channel / network</b>\n"
-            "Select where you want to receive your order:\n"
+        "choose_network_buy": (
+            "🌐 <b>Choose a receive channel (Buy USD)</b>\n"
+            "Pay via Telebirr; choose where to receive USD:\n"
             "• <b>TRC20</b>\n"
-            "• <b>TON</b>\n"
+            "• <b>Mastercard</b>"
+        ),
+        "choose_network_sell": (
+            "🌐 <b>Choose a channel (Sell USD)</b>\n"
+            "Send USD via TRC20 or Mastercard; receive ETB via Telebirr:\n"
+            "• <b>TRC20</b>\n"
             "• <b>Mastercard</b>"
         ),
         "enter_amount_buy": (
@@ -456,6 +576,14 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>Enter the amount in USD (numbers only):</i>"
+        ),
+        "enter_amount_sell": (
+            "🟠 <b>Sell USD (Telebirr Payout)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Selected Channel:</b> <code>{method}</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
+            "✍️ <i>Enter the amount in USD to sell (numbers only):</i>"
         ),
         "invalid_num": (
             "⚠️ <b>Invalid Amount!</b>\n"
@@ -471,6 +599,16 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "Click below to proceed:"
         ),
+        "summary_sell": (
+            "🧾 <b>SELL ORDER SUMMARY</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "💵 <b>Amount to Sell:</b> <code>${usd:,.2f} USD</code>\n"
+            "📈 <b>Rate:</b> <code>{rate:,.2f} ETB</code>\n"
+            "💰 <b>You Receive (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Click below to proceed:"
+        ),
         "pay_instruct_buy": (
             "⏳ <b>30 Minutes Timer Started!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -483,12 +621,25 @@ TEXTS = {
             "⚠️ <i>If payment is not sent within 30 mins, this order auto-clears.</i>\n"
             "Send your payment <b>Screenshot</b> here:"
         ),
+        "pay_instruct_sell": (
+            "⏳ <b>30 Minutes Timer Started!</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🌐 <b>Send Channel:</b> <code>{method}</code>\n"
+            "💵 <b>Amount to Send:</b> <code>${usd:,.2f} USD</code>\n"
+            "💰 <b>Payout (Telebirr):</b> <code>{birr:,.2f} ETB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "Send your transfer <b>Screenshot</b> here:"
+        ),
         "got_ss_buy": (
             "✅ <b>Screenshot received!</b>\n\n"
-            "🎯 Now send your <b>TRC20 Wallet Address / TON Address / Mastercard Details</b>:"
+            "🎯 Now send your <b>TRC20 Wallet Address</b> or <b>Mastercard Details</b>:"
+        ),
+        "got_ss_sell": (
+            "✅ <b>Screenshot received!</b>\n\n"
+            "🎯 Now send your <b>Telebirr Number & Name</b> to receive ETB:"
         ),
         "complete": (
-            "🎉 <b>Your buy order has been submitted!</b>\n"
+            "🎉 <b>Your order has been submitted!</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "⏳ Admin is verifying your order. You will receive an update shortly."
         ),
@@ -509,19 +660,22 @@ def get_txt(context: ContextTypes.DEFAULT_TYPE) -> dict:
     return TEXTS.get(lang, TEXTS["en"])
 
 
-def build_home_keyboard(txt: dict) -> InlineKeyboardMarkup:
+def build_home_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton("💵 Buy USD", callback_data="trade_buy"),
+                InlineKeyboardButton("💸 Sell USD", callback_data="trade_sell"),
+            ],
+            [
                 InlineKeyboardButton("📄 My Orders", callback_data="menu_orders"),
-            ],
-            [
                 InlineKeyboardButton("📈 Live Rate", callback_data="menu_rate"),
-                InlineKeyboardButton("💳 Telebirr Pay", callback_data="menu_telebirr"),
             ],
             [
+                InlineKeyboardButton("💳 Telebirr Pay", callback_data="menu_telebirr"),
                 InlineKeyboardButton("❓ Help", callback_data="menu_help"),
+            ],
+            [
                 InlineKeyboardButton("💬 Support", callback_data="bot_support"),
             ],
         ]
@@ -533,9 +687,6 @@ def build_network_keyboard(txt: dict) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton("🌐 TRC20", callback_data="net_TRC20"),
-                InlineKeyboardButton("💎 TON", callback_data="net_TON"),
-            ],
-            [
                 InlineKeyboardButton("💳 Mastercard", callback_data="net_Mastercard"),
             ],
             [
@@ -590,7 +741,7 @@ async def select_language(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if query.message:
         await query.message.edit_text(
             txt["welcome"].format(rate=rate, min=MIN_USD, max=MAX_USD),
-            reply_markup=build_home_keyboard(txt),
+            reply_markup=build_home_keyboard(),
             parse_mode="HTML",
         )
     return HOME_MENU
@@ -606,9 +757,18 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     data = query.data
 
     if data == "trade_buy":
-        context.user_data["trade_type"] = "buy"
+        context.user_data["trade_type"] = "BUY"
         await query.message.edit_text(
-            txt["choose_network"],
+            txt["choose_network_buy"],
+            reply_markup=build_network_keyboard(txt),
+            parse_mode="HTML",
+        )
+        return NETWORK_CHOICE
+
+    if data == "trade_sell":
+        context.user_data["trade_type"] = "SELL"
+        await query.message.edit_text(
+            txt["choose_network_sell"],
             reply_markup=build_network_keyboard(txt),
             parse_mode="HTML",
         )
@@ -621,6 +781,7 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await query.message.edit_text(
             f"📈 <b>Live Rate:</b> <code>1 USD = {rate:,.2f} ETB</code>\n"
             f"📊 <b>Daily Limits:</b> <code>${MIN_USD:,.2f} – ${MAX_USD:,.2f} USD</code>\n"
+            f"🌐 <b>Channels:</b> <code>TRC20 | Mastercard</code>\n"
             f"💳 <b>ETB Payment:</b> <code>Telebirr</code>",
             reply_markup=back_kb,
             parse_mode="HTML",
@@ -636,7 +797,7 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👉 <b>Number:</b> <code>{TELEBIRR_NUMBER}</code>\n"
             f"👤 <b>Name:</b> <code>{ADMIN_NAME}</code>\n"
-            f"🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>",
+            f"🌐 <b>Channels:</b> <code>TRC20 | Mastercard</code>",
             reply_markup=back_kb,
             parse_mode="HTML",
         )
@@ -647,12 +808,11 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             [[InlineKeyboardButton(txt["btn_back"], callback_data="back_home")]]
         )
         await query.message.edit_text(
-            f"❓ <b>How To Buy</b>\n"
+            f"❓ <b>How To Use</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"1. Tap Buy USD\n"
-            f"2. Choose TRC20, TON, or Mastercard\n"
-            f"3. Enter amount (${MIN_USD:,.0f} – ${MAX_USD:,.0f} USD)\n"
-            f"4. Pay via Telebirr within 30 minutes & send screenshot",
+            f"• <b>Buy USD:</b> Pay via Telebirr; receive via TRC20 or Mastercard\n"
+            f"• <b>Sell USD:</b> Send via TRC20 or Mastercard; receive ETB via Telebirr\n"
+            f"• <b>Limits:</b> ${MIN_USD:,.0f} – ${MAX_USD:,.0f} USD",
             reply_markup=back_kb,
             parse_mode="HTML",
         )
@@ -683,7 +843,7 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if data == "back_home":
         await query.message.edit_text(
             txt["welcome"].format(rate=rate, min=MIN_USD, max=MAX_USD),
-            reply_markup=build_home_keyboard(txt),
+            reply_markup=build_home_keyboard(),
             parse_mode="HTML",
         )
         return HOME_MENU
@@ -702,18 +862,20 @@ async def select_network(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if query.data == "back_home":
         await query.message.edit_text(
             txt["welcome"].format(rate=rate, min=MIN_USD, max=MAX_USD),
-            reply_markup=build_home_keyboard(txt),
+            reply_markup=build_home_keyboard(),
             parse_mode="HTML",
         )
         return HOME_MENU
 
     method = query.data.split("_", 1)[1]
     context.user_data["payment_method"] = method
+    trade_type = context.user_data.get("trade_type", "BUY")
 
     kb = InlineKeyboardMarkup(
         [[InlineKeyboardButton(txt["btn_cancel"], callback_data="user_cancel")]]
     )
-    msg = txt["enter_amount_buy"].format(
+    template_key = "enter_amount_sell" if trade_type == "SELL" else "enter_amount_buy"
+    msg = txt[template_key].format(
         method=method, rate=rate, min=MIN_USD, max=MAX_USD
     )
     await query.message.edit_text(msg, reply_markup=kb, parse_mode="HTML")
@@ -760,6 +922,7 @@ async def get_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         context.user_data["usd_amount"] = usd_amount
         context.user_data["total_birr"] = total_birr
         method = context.user_data.get("payment_method", "TRC20")
+        trade_type = context.user_data.get("trade_type", "BUY")
 
         kb = InlineKeyboardMarkup(
             [
@@ -767,7 +930,8 @@ async def get_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 [InlineKeyboardButton(txt["btn_cancel"], callback_data="user_cancel")],
             ]
         )
-        msg = txt["summary_buy"].format(
+        summary_key = "summary_sell" if trade_type == "SELL" else "summary_buy"
+        msg = txt[summary_key].format(
             usd=usd_amount, rate=rate, birr=total_birr, method=method
         )
         await update.message.reply_text(msg, reply_markup=kb, parse_mode="HTML")
@@ -786,15 +950,22 @@ async def confirm_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await query.answer()
     txt = get_txt(context)
 
+    usd_amount = context.user_data.get("usd_amount", 0.0)
     total_birr = context.user_data.get("total_birr", 0.0)
     method = context.user_data.get("payment_method", "TRC20")
+    trade_type = context.user_data.get("trade_type", "BUY")
 
     kb = InlineKeyboardMarkup(
         [[InlineKeyboardButton(txt["btn_cancel"], callback_data="user_cancel")]]
     )
-    msg = txt["pay_instruct_buy"].format(
-        method=method, birr=total_birr, num=TELEBIRR_NUMBER, name=ADMIN_NAME
-    )
+    if trade_type == "SELL":
+        msg = txt["pay_instruct_sell"].format(
+            method=method, usd=usd_amount, birr=total_birr
+        )
+    else:
+        msg = txt["pay_instruct_buy"].format(
+            method=method, birr=total_birr, num=TELEBIRR_NUMBER, name=ADMIN_NAME
+        )
     sent_msg = await query.message.edit_text(msg, reply_markup=kb, parse_mode="HTML")
     if context.job_queue and update.effective_chat:
         context.job_queue.run_once(
@@ -818,7 +989,9 @@ async def receive_screenshot(update: Update, context: ContextTypes.DEFAULT_TYPE)
         _, ai_status = await verify_screenshot_ai(bytes(photo_bytes), expected_birr)
         context.user_data["ai_status"] = ai_status
 
-        await update.message.reply_text(txt["got_ss_buy"], parse_mode="HTML")
+        trade_type = context.user_data.get("trade_type", "BUY")
+        prompt_key = "got_ss_sell" if trade_type == "SELL" else "got_ss_buy"
+        await update.message.reply_text(txt[prompt_key], parse_mode="HTML")
         return PAYOUT_DETAILS
     return SCREENSHOT
 
@@ -833,29 +1006,46 @@ async def receive_payout_details(update: Update, context: ContextTypes.DEFAULT_T
         usd = context.user_data.get("usd_amount", 0.0)
         birr = context.user_data.get("total_birr", 0.0)
         method = context.user_data.get("payment_method", "TRC20")
+        trade_type = context.user_data.get("trade_type", "BUY")
         ai_status = context.user_data.get("ai_status", "No AI Data")
 
         if user:
-            record_order(user.id, "BUY", method, usd, birr)
+            order_id = record_order(user.id, trade_type, method, usd, birr)
+            order_tag = f"#{order_id}" if order_id else "#N/A"
+            detail_label = "Telebirr Payout" if trade_type == "SELL" else "Receive Details"
             admin_msg = (
-                f"🚨 <b>NEW BUY ORDER (Telebirr)</b>\n"
+                f"🚨 <b>NEW {trade_type} ORDER ({order_tag})</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"👤 <b>User:</b> @{user.username} (<code>{user.id}</code>)\n"
-                f"🌐 <b>Receive Channel:</b> <code>{method}</code>\n"
+                f"🌐 <b>Channel:</b> <code>{method}</code>\n"
                 f"💵 <b>Amount:</b> <code>${usd:,.2f} USD</code>\n"
                 f"💰 <b>Total Birr:</b> <code>{birr:,.2f} ETB</code>\n"
-                f"📍 <b>Receive Details:</b> <code>{details}</code>\n"
+                f"📍 <b>{detail_label}:</b> <code>{details}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"{ai_status}"
             )
             kb = InlineKeyboardMarkup(
                 [
-                    [InlineKeyboardButton("📸 Approve with Proof", callback_data=f"proof_{user.id}")],
                     [
-                        InlineKeyboardButton("✅ Quick Approve", callback_data=f"approve_{user.id}"),
-                        InlineKeyboardButton("❌ Reject", callback_data=f"reject_{user.id}"),
+                        InlineKeyboardButton(
+                            "✅ Approve / Accept",
+                            callback_data=f"approve_{user.id}_{order_id or 0}",
+                        ),
+                        InlineKeyboardButton(
+                            "❌ Reject",
+                            callback_data=f"reject_{user.id}_{order_id or 0}",
+                        ),
                     ],
-                    [InlineKeyboardButton("💬 Message User", callback_data=f"reply_{user.id}")],
+                    [
+                        InlineKeyboardButton(
+                            "📸 Approve with Proof",
+                            callback_data=f"proof_{user.id}_{order_id or 0}",
+                        ),
+                        InlineKeyboardButton(
+                            "💬 Message User",
+                            callback_data=f"reply_{user.id}_{order_id or 0}",
+                        ),
+                    ],
                 ]
             )
             await context.bot.send_photo(
@@ -915,32 +1105,43 @@ async def admin_decision_handler(update: Update, context: ContextTypes.DEFAULT_T
     query = update.callback_query
     if not query or not query.data:
         return
+    if query.from_user and query.from_user.id != ADMIN_ID:
+        await query.answer("Admin only.", show_alert=True)
+        return
     await query.answer()
-    action, target_user_id_str = query.data.split("_", 1)
-    target_user_id = int(target_user_id_str)
+
+    parts = query.data.split("_")
+    action = parts[0]
+    target_user_id = int(parts[1])
+    order_id = int(parts[2]) if len(parts) > 2 else 0
 
     if action == "proof":
         context.bot_data["proof_target_id"] = target_user_id
+        context.bot_data["proof_order_id"] = order_id
         await context.bot.send_message(
             chat_id=ADMIN_ID,
             text=f"📸 Send proof screenshot for user <code>{target_user_id}</code>:",
             parse_mode="HTML",
         )
     elif action == "approve":
+        if order_id > 0:
+            update_order_status(order_id, "APPROVED")
         await context.bot.send_message(
             chat_id=target_user_id,
-            text="🎉 <b>Your order has been APPROVED! / ትዕዛዝዎ ተረጋግጧል!</b>",
+            text="🎉 <b>Your order has been APPROVED / ACCEPTED! / ትዕዛዝዎ ተቀባይነት አግኝቶ ጸድቋል!</b>",
             parse_mode="HTML",
         )
         if query.message:
             await query.edit_message_caption(
-                caption=(query.message.caption or "") + "\n\n✅ <b>APPROVED</b>",
+                caption=(query.message.caption or "") + "\n\n✅ <b>APPROVED / ACCEPTED</b>",
                 parse_mode="HTML",
             )
     elif action == "reject":
+        if order_id > 0:
+            update_order_status(order_id, "REJECTED")
         await context.bot.send_message(
             chat_id=target_user_id,
-            text="❌ <b>Your order has been REJECTED. / ትዕዛዝዎ አልፀደቀም።</b>",
+            text="❌ <b>Your order has been REJECTED. / ትዕዛዝዎ ውድቅ ተደርጓል።</b>",
             parse_mode="HTML",
         )
         if query.message:
@@ -963,10 +1164,13 @@ async def admin_media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     proof_target_id = context.bot_data.get("proof_target_id")
     if proof_target_id and update.message.photo:
+        order_id = context.bot_data.pop("proof_order_id", 0)
+        if order_id > 0:
+            update_order_status(order_id, "APPROVED")
         await context.bot.send_photo(
             chat_id=proof_target_id,
             photo=update.message.photo[-1].file_id,
-            caption="🎉 <b>Order Completed! Payment proof attached.</b>",
+            caption="🎉 <b>Order Approved & Completed! Payment proof attached.</b>",
             parse_mode="HTML",
         )
         await update.message.reply_text(
@@ -1020,6 +1224,18 @@ def main() -> None:
         return
 
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+    
+    # Schedule automated maintenance tasks
+    job_queue = app.job_queue
+    if job_queue:
+        job_queue.run_repeating(
+            database_cleanup_job,
+            interval=CLEANUP_INTERVAL_SECONDS,
+            first=10,  # Run initial cleanup shortly after startup
+            name="db_cleanup_job"
+        )
+        logger.info("Database cleanup job scheduled.")
+
     restart_handler = MessageHandler(filters.Regex("^🔄 Main Menu / Restart$"), start)
 
     conv_handler = ConversationHandler(
@@ -1077,7 +1293,7 @@ def main() -> None:
         MessageHandler(filters.PHOTO | (filters.TEXT & ~filters.COMMAND), admin_media_handler)
     )
 
-    logger.info("Bot started successfully (BUY ONLY mode)...")
+    logger.info("Bot started successfully with automated maintenance...")
     app.run_polling()
 
 
