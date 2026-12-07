@@ -1,4 +1,4 @@
- import os
+import os
 import io
 import sqlite3
 import logging
@@ -296,7 +296,7 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
             "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Choose an option below:"
         ),
@@ -312,7 +312,7 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "🌐 <b>Selected Channel:</b> <code>{method}</code>\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>የሚገዙትን የ USD መጠን በቁጥር ያስገቡ፦</i>"
         ),
         "invalid_num": (
@@ -367,7 +367,7 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
             "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Filannoo armaan gadii keessaa filadhaa:"
         ),
@@ -383,7 +383,7 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "🌐 <b>Filatame:</b> <code>{method}</code>\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>Hanga USD bitachuu barbaaddan lakkoofsaan galchaa፦</i>"
         ),
         "invalid_num": (
@@ -438,7 +438,7 @@ TEXTS = {
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
             "🌐 <b>Receive Channels:</b> <code>TRC20 | TON | Mastercard</code>\n"
             "💳 <b>ETB Pay With:</b> <code>Telebirr</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n"
             "🟢 <b>Market:</b> Open\n\n"
             "Choose an option below:"
         ),
@@ -454,7 +454,7 @@ TEXTS = {
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "🌐 <b>Selected Channel:</b> <code>{method}</code>\n"
             "📈 <b>Rate:</b> <code>{rate:,.2f} ETB / USD</code>\n"
-            "📊 <b>Daily Limits:</b> <code>${min:,.2f} –${max:,.2f} USD</code>\n\n"
+            "📊 <b>Daily Limits:</b> <code>${min:,.2f} – ${max:,.2f} USD</code>\n\n"
             "✍️ <i>Enter the amount in USD (numbers only):</i>"
         ),
         "invalid_num": (
@@ -620,7 +620,7 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         await query.message.edit_text(
             f"📈 <b>Live Rate:</b> <code>1 USD = {rate:,.2f} ETB</code>\n"
-            f"📊 <b>Daily Limits:</b> <code>${MIN_USD:,.2f} –${MAX_USD:,.2f} USD</code>\n"
+            f"📊 <b>Daily Limits:</b> <code>${MIN_USD:,.2f} – ${MAX_USD:,.2f} USD</code>\n"
             f"💳 <b>ETB Payment:</b> <code>Telebirr</code>",
             reply_markup=back_kb,
             parse_mode="HTML",
@@ -651,7 +651,7 @@ async def handle_home_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"1. Tap Buy USD\n"
             f"2. Choose TRC20, TON, or Mastercard\n"
-            f"3. Enter amount (${MIN_USD:,.0f} –${MAX_USD:,.0f} USD)\n"
+            f"3. Enter amount (${MIN_USD:,.0f} – ${MAX_USD:,.0f} USD)\n"
             f"4. Pay via Telebirr within 30 minutes & send screenshot",
             reply_markup=back_kb,
             parse_mode="HTML",
@@ -793,5 +793,293 @@ async def confirm_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         [[InlineKeyboardButton(txt["btn_cancel"], callback_data="user_cancel")]]
     )
     msg = txt["pay_instruct_buy"].format(
-        method=method, birr=total_birr, num
+        method=method, birr=total_birr, num=TELEBIRR_NUMBER, name=ADMIN_NAME
+    )
+    sent_msg = await query.message.edit_text(msg, reply_markup=kb, parse_mode="HTML")
+    if context.job_queue and update.effective_chat:
+        context.job_queue.run_once(
+            order_timeout_callback,
+            when=ORDER_TIMEOUT_SECONDS,
+            data={"chat_id": update.effective_chat.id, "message_id": sent_msg.message_id},
+            name="order_timer",
+        )
+    return SCREENSHOT
 
+
+async def receive_screenshot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    txt = get_txt(context)
+    if update.message and update.message.photo:
+        photo = update.message.photo[-1]
+        context.user_data["photo_file"] = photo.file_id
+
+        photo_obj = await context.bot.get_file(photo.file_id)
+        photo_bytes = await photo_obj.download_as_bytearray()
+        expected_birr = context.user_data.get("total_birr", 0.0)
+        _, ai_status = await verify_screenshot_ai(bytes(photo_bytes), expected_birr)
+        context.user_data["ai_status"] = ai_status
+
+        await update.message.reply_text(txt["got_ss_buy"], parse_mode="HTML")
+        return PAYOUT_DETAILS
+    return SCREENSHOT
+
+
+async def receive_payout_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    txt = get_txt(context)
+    if update.message and update.message.text:
+        details = update.message.text.strip()
+        cancel_existing_timer(context)
+
+        user = update.effective_user
+        usd = context.user_data.get("usd_amount", 0.0)
+        birr = context.user_data.get("total_birr", 0.0)
+        method = context.user_data.get("payment_method", "TRC20")
+        ai_status = context.user_data.get("ai_status", "No AI Data")
+
+        if user:
+            record_order(user.id, "BUY", method, usd, birr)
+            admin_msg = (
+                f"🚨 <b>NEW BUY ORDER (Telebirr)</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"👤 <b>User:</b> @{user.username} (<code>{user.id}</code>)\n"
+                f"🌐 <b>Receive Channel:</b> <code>{method}</code>\n"
+                f"💵 <b>Amount:</b> <code>${usd:,.2f} USD</code>\n"
+                f"💰 <b>Total Birr:</b> <code>{birr:,.2f} ETB</code>\n"
+                f"📍 <b>Receive Details:</b> <code>{details}</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"{ai_status}"
+            )
+            kb = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("📸 Approve with Proof", callback_data=f"proof_{user.id}")],
+                    [
+                        InlineKeyboardButton("✅ Quick Approve", callback_data=f"approve_{user.id}"),
+                        InlineKeyboardButton("❌ Reject", callback_data=f"reject_{user.id}"),
+                    ],
+                    [InlineKeyboardButton("💬 Message User", callback_data=f"reply_{user.id}")],
+                ]
+            )
+            await context.bot.send_photo(
+                chat_id=ADMIN_ID,
+                photo=context.user_data["photo_file"],
+                caption=admin_msg,
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
+
+        await update.message.reply_text(txt["complete"], parse_mode="HTML")
+        context.user_data.clear()
+        return ConversationHandler.END
+    return PAYOUT_DETAILS
+
+
+# -----------------------------------------------------------------------------
+# ADMIN COMMANDS & HANDLERS
+# -----------------------------------------------------------------------------
+async def admin_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.from_user or update.message.from_user.id != ADMIN_ID:
+        return
+    stats = get_stats()
+    rate = db_get_rate()
+    await update.message.reply_text(
+        f"📊 <b>ADMIN PANEL</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 <b>Users:</b> <code>{stats['users']}</code>\n"
+        f"📦 <b>Orders:</b> <code>{stats['orders']}</code>\n"
+        f"💵 <b>Volume:</b> <code>{stats['volume']:,.2f} ETB</code>\n"
+        f"📈 <b>Rate:</b> <code>1 USD = {rate:,.2f} ETB</code>\n"
+        f"📊 <b>Limits:</b> <code>${MIN_USD:,.0f} – ${MAX_USD:,.0f} USD</code>\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💡 Change rate: <code>/setrate 202</code>",
+        parse_mode="HTML",
+    )
+
+
+async def set_rate_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.from_user or update.message.from_user.id != ADMIN_ID:
+        return
+    if not context.args:
+        await update.message.reply_text("Usage: <code>/setrate 202</code>", parse_mode="HTML")
+        return
+    try:
+        new_rate = float(context.args[0])
+        if db_set_rate(new_rate):
+            await update.message.reply_text(
+                f"✅ Rate updated to <b>1 USD = {new_rate:,.2f} ETB</b>",
+                parse_mode="HTML",
+            )
+    except ValueError:
+        await update.message.reply_text("⚠️ Enter a valid number.")
+
+
+async def admin_decision_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    await query.answer()
+    action, target_user_id_str = query.data.split("_", 1)
+    target_user_id = int(target_user_id_str)
+
+    if action == "proof":
+        context.bot_data["proof_target_id"] = target_user_id
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=f"📸 Send proof screenshot for user <code>{target_user_id}</code>:",
+            parse_mode="HTML",
+        )
+    elif action == "approve":
+        await context.bot.send_message(
+            chat_id=target_user_id,
+            text="🎉 <b>Your order has been APPROVED! / ትዕዛዝዎ ተረጋግጧል!</b>",
+            parse_mode="HTML",
+        )
+        if query.message:
+            await query.edit_message_caption(
+                caption=(query.message.caption or "") + "\n\n✅ <b>APPROVED</b>",
+                parse_mode="HTML",
+            )
+    elif action == "reject":
+        await context.bot.send_message(
+            chat_id=target_user_id,
+            text="❌ <b>Your order has been REJECTED. / ትዕዛዝዎ አልፀደቀም።</b>",
+            parse_mode="HTML",
+        )
+        if query.message:
+            await query.edit_message_caption(
+                caption=(query.message.caption or "") + "\n\n❌ <b>REJECTED</b>",
+                parse_mode="HTML",
+            )
+    elif action == "reply":
+        context.bot_data["reply_target_id"] = target_user_id
+        await context.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=f"✍️ Type message for user <code>{target_user_id}</code>:",
+            parse_mode="HTML",
+        )
+
+
+async def admin_media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message or not update.message.from_user or update.message.from_user.id != ADMIN_ID:
+        return
+
+    proof_target_id = context.bot_data.get("proof_target_id")
+    if proof_target_id and update.message.photo:
+        await context.bot.send_photo(
+            chat_id=proof_target_id,
+            photo=update.message.photo[-1].file_id,
+            caption="🎉 <b>Order Completed! Payment proof attached.</b>",
+            parse_mode="HTML",
+        )
+        await update.message.reply_text(
+            f"✅ Proof sent to <code>{proof_target_id}</code>.", parse_mode="HTML"
+        )
+        context.bot_data.pop("proof_target_id", None)
+        return
+
+    reply_target_id = context.bot_data.get("reply_target_id")
+    if reply_target_id and update.message.text:
+        await context.bot.send_message(
+            chat_id=reply_target_id,
+            text=f"💬 <b>Admin Message:</b>\n{update.message.text}",
+            parse_mode="HTML",
+        )
+        await update.message.reply_text(
+            f"✅ Reply sent to <code>{reply_target_id}</code>.", parse_mode="HTML"
+        )
+        context.bot_data.pop("reply_target_id", None)
+
+
+async def cancel_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    cancel_existing_timer(context)
+    if update.callback_query and update.callback_query.message:
+        await update.callback_query.answer()
+        await update.callback_query.message.edit_text(
+            "❌ <b>ተሰርዟል።</b>\nSend /start to begin again.",
+            parse_mode="HTML",
+        )
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    cancel_existing_timer(context)
+    if update.message:
+        await update.message.reply_text(
+            "❌ <b>ተሰርዟል።</b>\nSend /start to begin again.",
+            parse_mode="HTML",
+        )
+    context.user_data.clear()
+    return ConversationHandler.END
+
+
+# -----------------------------------------------------------------------------
+# MAIN EXECUTION
+# -----------------------------------------------------------------------------
+def main() -> None:
+    if not BOT_TOKEN:
+        logger.critical("TELEGRAM_BOT_TOKEN missing.")
+        return
+
+    app = ApplicationBuilder().token(BOT_TOKEN).build()
+    restart_handler = MessageHandler(filters.Regex("^🔄 Main Menu / Restart$"), start)
+
+    conv_handler = ConversationHandler(
+        entry_points=[CommandHandler("start", start), restart_handler],
+        states={
+            LANG: [CallbackQueryHandler(select_language, pattern="^lang_")],
+            HOME_MENU: [
+                CallbackQueryHandler(
+                    handle_home_menu,
+                    pattern="^(trade_|menu_|bot_support|back_home)",
+                )
+            ],
+            NETWORK_CHOICE: [
+                CallbackQueryHandler(select_network, pattern="^(net_|back_home)")
+            ],
+            SUPPORT_MSG: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND & ~filters.Regex("^🔄 Main Menu / Restart$"),
+                    handle_support_msg,
+                )
+            ],
+            AMOUNT: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND & ~filters.Regex("^🔄 Main Menu / Restart$"),
+                    get_amount,
+                )
+            ],
+            SUMMARY_CONFIRM: [
+                CallbackQueryHandler(confirm_summary, pattern="^proceed_pay$")
+            ],
+            SCREENSHOT: [MessageHandler(filters.PHOTO, receive_screenshot)],
+            PAYOUT_DETAILS: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND & ~filters.Regex("^🔄 Main Menu / Restart$"),
+                    receive_payout_details,
+                )
+            ],
+        },
+        fallbacks=[
+            CommandHandler("cancel", cancel),
+            CallbackQueryHandler(cancel_button_handler, pattern="^user_cancel$"),
+            restart_handler,
+        ],
+    )
+
+    app.add_handler(CommandHandler("admin", admin_dashboard))
+    app.add_handler(CommandHandler("setrate", set_rate_command))
+    app.add_handler(conv_handler)
+    app.add_handler(
+        CallbackQueryHandler(
+            admin_decision_handler, pattern="^(proof_|approve_|reject_|reply_)"
+        )
+    )
+    app.add_handler(
+        MessageHandler(filters.PHOTO | (filters.TEXT & ~filters.COMMAND), admin_media_handler)
+    )
+
+    logger.info("Bot started successfully (BUY ONLY mode)...")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
